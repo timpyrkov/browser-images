@@ -300,10 +300,21 @@ function safeThumbUrl(url) {
 
 const BLOCKED_URL_MESSAGE = 'blocked: not a gallery media URL';
 
+// Files this run has already written, by "<folder>/<file>". With "Skip
+// downloaded" off an existing file is overwritten, but never one this run
+// saved itself: two different files that happen to share a name (e.g. the same
+// upload name in two ArtStation projects) must both be kept.
+const runFiles = new Set();
+
 // Download a single image into the configured folder.
-// `skipDownloaded` controls the duplicate check against download history.
+// `skipDownloaded` on: a file already in the browser's download history is
+// skipped, and a name clash on disk gets a numbered copy ("name (1).jpg").
+// `skipDownloaded` off: the file is downloaded again and replaces the copy on
+// disk (conflictAction 'overwrite'), except for names this run already used.
 // `galleryDomain` is the gallery of the tab the URL came from; the URL must be
 // https on that gallery's media hosts, otherwise nothing is requested at all.
+// Success and duplicate results carry the download id and the path relative
+// to Downloads, so the panel can show the file.
 async function downloadImage(imageUrl, rawFilename, targetFolderArg, skipDownloaded, galleryDomain) {
   try {
     if (!imageUrl) {
@@ -322,32 +333,42 @@ async function downloadImage(imageUrl, rawFilename, targetFolderArg, skipDownloa
       // Duplicate check based on browser download history.
       const existingDownloads = await chrome.downloads.search({ query: [filename], state: 'complete' });
       const targetSuffix = targetFolder ? `/${targetFolder}/${filename}` : `/${filename}`;
-      const isDuplicate = existingDownloads.some(item => item.filename && item.filename.endsWith(targetSuffix));
+      const existing = existingDownloads.find(item => item.filename && item.filename.endsWith(targetSuffix));
 
-      if (isDuplicate) {
+      if (existing) {
         console.log(`[Download] Skipping duplicate: ${filename} (already exists).`);
-        return { status: 'skipped', reason: 'duplicate' };
+        return { status: 'skipped', reason: 'duplicate', downloadId: existing.id || 0, path: fullFilename };
       }
     }
 
+    const conflictAction = !skipDownloaded && !runFiles.has(fullFilename) ? 'overwrite' : 'uniquify';
     const downloadId = await withTimeout(chrome.downloads.download({
       url: imageUrl,
       filename: fullFilename,
-      conflictAction: 'uniquify',
+      conflictAction,
       saveAs: false
     }), 60000, `starting download of ${filename}`);
 
     if (!downloadId) {
       return { status: 'error', message: 'Download was cancelled or blocked by the browser' };
     }
+    runFiles.add(fullFilename);
 
-    console.log(`[Download] Download started. Download ID: ${downloadId}, filename: ${fullFilename}`);
+    console.log(`[Download] Download started. Download ID: ${downloadId}, filename: ${fullFilename} (${conflictAction})`);
 
-    return { status: 'success', downloadId };
+    return { status: 'success', downloadId, path: fullFilename };
   } catch (error) {
     console.error(`[Download] Error downloading ${rawFilename}: ${error.message}`);
     return { status: 'error', message: error.message };
   }
+}
+
+/** The last file a row saved (or found already saved), for the panel's folder button. */
+function noteSavedFile(saved, result) {
+  if (!result || !result.path || !result.downloadId) return;
+  saved.fileId = result.downloadId;
+  saved.savedAs = result.path;
+  saved.count++;
 }
 
 /* -------------------------------------------------------------------------
@@ -545,6 +566,8 @@ async function downloadAndSettle(image, targetFolder, skipDownloaded, throttle, 
     if (result.status !== 'success') return result;
     const settled = await waitForDownload(result.downloadId);
     if (settled.state !== 'interrupted') return result;
+    // An interrupted file was not written: its retry may take the same name.
+    runFiles.delete(result.path);
     const reason = settled.error || 'UNKNOWN';
     if (!/^(SERVER|NETWORK)_/.test(reason)) return { status: 'error', message: `download ${reason}` };
     // watchDownloadErrors has already escalated for these two.
@@ -583,6 +606,13 @@ function logItem(tab, status, extra = {}) {
     durationMs: extra.durationMs || 0,
     reason: extra.reason || '',
     message: extra.message || '',
+    // Row order follows the tab strip (left to right).
+    tabIndex: Number.isInteger(tab.index) ? tab.index : null,
+    // The last file this row saved, or found already saved: its downloads id
+    // (for "show in folder") and its path relative to Downloads, and how many.
+    fileId: extra.fileId || 0,
+    savedAs: extra.savedAs || '',
+    savedCount: extra.savedCount || 0,
     timestamp: Date.now(),
   };
 }
@@ -645,6 +675,7 @@ async function downloadIndexTab(tab, links, ctx) {
   let stoppedAtCutoff = false;
   const counts = { downloaded: 0, skipped: 0, error: 0 };
   let thumbUrl = '';
+  const saved = { fileId: 0, savedAs: '', count: 0 };
   const startedAt = Date.now();
   let processed = 0;                     // deviations walked, for the progress row
   let blockedStreak = 0;                 // consecutive rate-limited pages
@@ -750,6 +781,7 @@ async function downloadIndexTab(tab, links, ctx) {
         if (isCancelled()) break;
         const targetFolder = pickSubfolder(image.filename, galleryPath, kinds?.gifAsVideo);
         const result = await downloadImage(image.imageUrl, image.filename, targetFolder, skipDownloaded, galleryDomain);
+        noteSavedFile(saved, result);
         if (result.status === 'success') {
           counts.downloaded++;
           throttleSuccess(throttle);
@@ -777,6 +809,9 @@ async function downloadIndexTab(tab, links, ctx) {
     filename: `${links.length} deviations, ${counts.downloaded} images${why}${throttled}${stopped}${failed}`,
     message: lastError,
     thumbUrl,
+    fileId: saved.fileId,
+    savedAs: saved.savedAs,
+    savedCount: saved.count,
     count: counts[status],
     searchQuery,
     startedAt,
@@ -798,6 +833,7 @@ async function downloadTabImages(tab, response, galleryPath, throttle, skipDownl
   const allNames = response.images.map((image) => image.filename).join(', ');
   const counts = { downloaded: 0, skipped: filtered, error: 0 };
   let thumbUrl = '';
+  const saved = { fileId: 0, savedAs: '', count: 0 };
   let lastReason = filtered ? filteredReason(kinds) : '';
   let lastMessage = '';
   let blockedStreak = 0;
@@ -835,6 +871,7 @@ async function downloadTabImages(tab, response, galleryPath, throttle, skipDownl
     const result = policy?.awaitCompletion
       ? await downloadAndSettle(image, targetFolder, skipDownloaded, throttle, galleryDomain)
       : await downloadImage(image.imageUrl, image.filename, targetFolder, skipDownloaded, galleryDomain);
+    noteSavedFile(saved, result);
 
     if (result.status === 'success') {
       counts.downloaded++;
@@ -885,6 +922,9 @@ async function downloadTabImages(tab, response, galleryPath, throttle, skipDownl
     total,
     reason: lastReason,
     message: lastMessage,
+    fileId: saved.fileId,
+    savedAs: saved.savedAs,
+    savedCount: saved.count,
   }));
 }
 
@@ -893,6 +933,7 @@ async function downloadImagesSequentially(tabs, folder, galleryPaths, rateLimitS
   console.log('[Download] Starting sequential download process.');
 
   runState.cancelled = false;
+  runFiles.clear();
   runState.harvestTabId = null;
   startKeepAlive();
   const registry = (typeof self !== 'undefined' && self.GALLERY_PARSERS) || {};
@@ -971,16 +1012,10 @@ async function downloadImagesSequentially(tabs, folder, galleryPaths, rateLimitS
             });
           }
         } else if (response && response.status === 'found-images' && response.images?.length) {
-          // Date filter: if both the setting and the page date are known, only download
-          // tabs whose page date is on or after the maxDate.
-          if (maxDate && response.pageDate && response.pageDate < maxDate) {
-            console.log(`[Download] Skipping tab ${tab.id}: page date ${response.pageDate} is before maxDate ${maxDate}`);
-            broadcast('download-progress', logItem(tab, 'skipped', {
-              title: response.title,
-              filename: response.images.map((i) => i.filename).join(', '),
-              reason: 'before max date'
-            }));
-          } else if (!response.isMainImageView) {
+          // The max date filters galleries only (portfolios, albums, user
+          // galleries, search results), item by item while they are walked. A
+          // single artwork or pin the user opened is always downloaded.
+          if (!response.isMainImageView) {
             console.log(`[Download] Skipping tab ${tab.id}: not a main image view.`);
             broadcast('download-progress', logItem(tab, 'skipped', {
               title: response.title,
@@ -1061,7 +1096,8 @@ async function closeDownloadedTabs() {
  *   - page commands only from this extension's content script running in a
  *     tab of a supported gallery.
  */
-const PANEL_COMMANDS = new Set(['get-run-state', 'reset-log', 'close-downloaded-tabs', 'stop-scan', 'scan-all-tabs']);
+const PANEL_COMMANDS = new Set(['get-run-state', 'reset-log', 'close-downloaded-tabs', 'stop-scan', 'scan-all-tabs',
+  'open-link', 'show-file']);
 const PAGE_COMMANDS = new Set(['page-state', 'page-fetch', 'harvest-progress']);
 
 /*
@@ -1076,6 +1112,29 @@ function pageFetchHeaders(headers) {
   return Object.fromEntries(Object.entries(headers).filter(([name, value]) => (
     PAGE_FETCH_HEADERS.has(String(name).toLowerCase()) && typeof value === 'string' && value.length <= 200
     && !/[\r\n]/.test(value))));
+}
+
+/**
+ * Bring a row's tab to the front if it still shows that page, otherwise open
+ * the page in a new tab. Only https pages of the supported galleries, the only
+ * pages rows are made for.
+ */
+async function openLink(tabId, url) {
+  let target;
+  try {
+    target = new URL(String(url || ''));
+  } catch (error) {
+    return false;
+  }
+  if (target.protocol !== 'https:' || !galleryDomainOf(target.href)) return false;
+  const existing = Number.isInteger(tabId) ? await chrome.tabs.get(tabId).catch(() => null) : null;
+  if (existing && existing.url === target.href) {
+    await chrome.tabs.update(existing.id, { active: true });
+    if (existing.windowId != null) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+    return true;
+  }
+  await chrome.tabs.create({ url: target.href, active: true });
+  return true;
 }
 
 function isOwnExtension(sender) {
@@ -1178,6 +1237,30 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .then((ids) => sendResponse({ status: 'closed', ids }))
       .catch((error) => sendResponse({ status: 'error', message: error.message }));
     return true;
+  }
+
+  // A row's title: bring its tab to the front, or reopen the page.
+  if (message.command === 'open-link') {
+    openLink(message.tabId, message.url)
+      .then((ok) => sendResponse({ ok }))
+      .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  // A row's folder button: show the saved file in Finder / Explorer.
+  if (message.command === 'show-file') {
+    const id = Number(message.fileId);
+    if (!Number.isInteger(id) || id <= 0) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    try {
+      chrome.downloads.show(id);
+      sendResponse({ ok: true });
+    } catch (error) {
+      sendResponse({ ok: false, error: error.message });
+    }
+    return false;
   }
 
   if (message.command === 'stop-scan') {

@@ -36,9 +36,15 @@ Third-party embeds (e.g. YouTube videos inside an ArtStation project) are skippe
 - **Whole galleries** — with *Download whole gallery* on, a gallery, portfolio, search or
   board tab is expanded into its individual artworks. *Follow gallery pages* walks past
   the first page.
-- **Max date back** — skip artworks published before a chosen date; gallery walks stop
-  early once they pass it.
+- **Max date back** — when downloading a whole gallery (portfolio, album, user gallery,
+  search results), skip artworks published before a chosen date; gallery walks stop early
+  once they pass it. Single artworks and pins you open yourself are always downloaded.
 - **Skip downloaded** — files already in the browser's download history are not fetched again.
+  With it off, files are downloaded again and replace the copies on disk (two different
+  files of the same run that share a name are both kept, the second as `name (1)`).
+- **Clickable log** — each row's title brings its tab back to the front (or reopens the
+  page if the tab was closed), rows follow the tab order, and a folder button shows the
+  saved file in Finder / Explorer.
 - **Images, videos or both** — a toolbar selector (*Images & videos* / *Only images* /
   *Only videos*), shared by every gallery.
 - **GIFs with the videos** — optionally, per gallery, save `.gif` files to the videos folder

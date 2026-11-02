@@ -351,6 +351,18 @@ function bindSettingsPanel() {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+/** Lucide "folder" (ISC), drawn in the button's text colour. */
+function folderIcon() {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  const attrs = { viewBox: '0 0 24 24', width: '14', height: '14', fill: 'none', stroke: 'currentColor',
+    'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
+  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z');
+  svg.appendChild(path);
+  return svg;
+}
+
 /** Small magnifier that takes its colour from the surrounding text. */
 function searchIcon() {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -453,6 +465,12 @@ function renderLog() {
   }
   $('welcomeText').style.display = 'none';
 
+  // Same order as the tabs, left to right (stable for rows without a position).
+  const position = (e) => (Number.isInteger(e.tabIndex) ? e.tabIndex : Number.MAX_SAFE_INTEGER);
+  filtered = filtered.map((e, i) => ({ e, i }))
+    .sort((a, b) => position(a.e) - position(b.e) || a.i - b.i).map((x) => x.e);
+  const lang = state.settings.uiLang;
+
   filtered.forEach((entry) => {
     const row = document.createElement('div');
     row.className = 'log-row';
@@ -470,6 +488,20 @@ function renderLog() {
     const titleText = document.createElement('span');
     titleText.className = 'log-title-text';
     titleText.textContent = entry.title || entry.url || '—';
+    // The title links back to the page: its tab comes to the front, or the
+    // page reopens in a new tab if that tab was closed or moved on.
+    if (/^https:\/\//.test(entry.url || '')) {
+      titleText.classList.add('log-link');
+      titleText.setAttribute('role', 'link');
+      titleText.tabIndex = 0;
+      titleText.title = entry.url;
+      const open = (event) => {
+        event.stopPropagation();
+        brw.runtime.sendMessage({ command: 'open-link', tabId: entry.id, url: entry.url }).catch(() => {});
+      };
+      titleText.addEventListener('click', open);
+      titleText.addEventListener('keydown', (event) => { if (event.key === 'Enter') open(event); });
+    }
     title.appendChild(titleText);
 
     // Search runs carry their ?q= term, appended in brackets. It sits in the
@@ -489,7 +521,13 @@ function renderLog() {
     filename.className = 'log-filename';
     // A failed or skipped tab often has no file name; show why instead.
     const why = entry.status === 'error' || entry.status === 'skipped' ? (entry.message || entry.reason || '') : '';
-    filename.textContent = entry.filename || why;
+    // Tab rows name the saved file; gallery rows (they carry a start time)
+    // keep their summary line. The full list of names is the tooltip.
+    const savedLine = entry.savedAs && !entry.startedAt
+      ? (entry.savedCount > 1 ? t(lang, 'savedToMore', entry.savedAs, entry.savedCount - 1) : t(lang, 'savedTo', entry.savedAs))
+      : '';
+    filename.textContent = savedLine || entry.filename || why;
+    if (savedLine && entry.filename) row.title = entry.filename;
     if (why) row.title = why;
     // A partial row stays short ("Partial (5/8)"); the explanation is a tooltip.
     if (entry.status === 'partial' && entry.message) row.title = entry.message;
@@ -509,9 +547,25 @@ function renderLog() {
     status.className = `log-status status-${entry.status}`;
     status.textContent = formatStatus(entry);
 
+    const side = document.createElement('div');
+    side.className = 'log-side';
+    side.appendChild(status);
+    // Saved rows: a folder button reveals the file in Finder / Explorer.
+    if (entry.fileId) {
+      const reveal = document.createElement('button');
+      reveal.className = 'btn btn-grey icon-btn reveal-btn';
+      reveal.title = t(lang, 'showFileTitle', entry.savedAs);
+      reveal.appendChild(folderIcon());
+      reveal.addEventListener('click', (event) => {
+        event.stopPropagation();
+        brw.runtime.sendMessage({ command: 'show-file', fileId: entry.fileId }).catch(() => {});
+      });
+      side.appendChild(reveal);
+    }
+
     row.appendChild(thumb);
     row.appendChild(info);
-    row.appendChild(status);
+    row.appendChild(side);
     list.appendChild(row);
   });
 }

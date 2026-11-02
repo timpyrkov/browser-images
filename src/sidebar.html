@@ -470,6 +470,25 @@
       flex-shrink: 0;
     }
 
+    /* Status, with the folder button below it on saved rows. */
+    .log-side {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .reveal-btn {
+      padding: 3px 6px;
+      height: auto;
+      line-height: 0;
+    }
+
+    /* A row's title links back to its page; it looks unchanged until hovered. */
+    .log-link { cursor: pointer; }
+    .log-link:hover, .log-link:focus-visible { text-decoration: underline; outline: none; }
+
     .status-downloaded { color: var(--color-success); }
     .status-skipped { color: var(--color-warning); }
     .status-error { color: var(--color-error); }

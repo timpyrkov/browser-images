@@ -32,8 +32,9 @@ const PANEL = { id: EXT_ID };
 // `sidePanel`: 'ok' mimics Chrome, 'fails' a side panel API that rejects,
 // absent mimics Yandex / Opera (no chrome.sidePanel).
 function loadBackground({ history = [], failUrls = [], interrupts = {}, session = {}, openTabs = [], sidePanel,
-  scriptResult, local = {} } = {}) {
+  scriptResult, local = {}, liveTabs = {}, tabReply } = {}) {
   const broadcasts = [], started = [], intervals = [], fetched = [], removed = [], localRemoved = [], scriptCalls = [];
+  const conflicts = [], shown = [], tabCalls = [];
   const panel = { behavior: [], popups: [], onStartup: [] };
   const finalState = {};
   let handler = null;
@@ -50,10 +51,12 @@ function loadBackground({ history = [], failUrls = [], interrupts = {}, session 
         getPlatformInfo: (cb) => cb && cb({}), lastError: null },
       downloads: { onChanged: { addListener(){}, removeListener(){} },
         search: ({ query, id }) => Promise.resolve(id != null ? [finalState[id]]
-          : history.filter((h) => h.includes(query[0])).map((h) => ({ filename: h }))),
-        download: ({ url, filename }) => {
+          : history.filter((h) => h.includes(query[0])).map((h, i) => ({ id: 100 + i, filename: h }))),
+        show: (id) => { shown.push(id); },
+        download: ({ url, filename, conflictAction }) => {
           if (failUrls.includes(url)) return Promise.reject(new Error('network failure'));
           started.push(filename);
+          conflicts.push(conflictAction);
           const queue = interrupts[url] || interrupts['*'];
           const reason = queue && (queue === interrupts['*'] ? queue[0] : queue.shift());
           finalState[started.length] = reason ? { state: 'interrupted', error: reason } : { state: 'complete' };
@@ -67,7 +70,11 @@ function loadBackground({ history = [], failUrls = [], interrupts = {}, session 
         } },
       tabs: { query: (q, cb) => (cb ? cb([]) : Promise.resolve(openTabs.map((id) => ({ id })))),
         remove: (ids) => { removed.push(...ids); return Promise.resolve(); },
-        sendMessage: () => Promise.resolve() },
+        get: (id) => (liveTabs[id] ? Promise.resolve(liveTabs[id]) : Promise.reject(new Error('No tab'))),
+        update: (id, props) => { tabCalls.push(['update', id, props]); return Promise.resolve(); },
+        create: (props) => { tabCalls.push(['create', props]); return Promise.resolve({ id: 99 }); },
+        sendMessage: () => Promise.resolve(tabReply) },
+      windows: { update: (id, props) => { tabCalls.push(['window', id, props]); return Promise.resolve(); } },
       scripting: { executeScript: (options) => {
         scriptCalls.push(options);
         return Promise.resolve(scriptResult === undefined ? [] : [{ result: scriptResult }]);
@@ -95,6 +102,7 @@ function loadBackground({ history = [], failUrls = [], interrupts = {}, session 
   });
   return {
     s, broadcasts, started, intervals, fetched, removed, localRemoved, scriptCalls, session, panel, ask,
+    conflicts, shown, tabCalls,
     getHandler: () => handler,
   };
 }
@@ -336,6 +344,54 @@ function loadParsers({ fastTimers = false } = {}) {
   eq('not yet migrated install: the old shared values still apply',
     await runArgs({ gallery: 'artstation.com', skipDownloaded: false, expandGalleries: true, skipVideos: true }),
     [0.5, 'artstation.com', '', false, false, true, true, 10, { ...ALL, skipVideos: true }]);
+
+  section('background: saved files, overwrite, links back to the page');
+  const ROWTAB = { id: 7, index: 2, url: 'https://www.deviantart.com/a/art/B-1', title: 'Barn' };
+  env = loadBackground();
+  await env.s.downloadTabImages(ROWTAB, { title: 'x', images: imgs(3) }, PATHS, env.s.createThrottle(0), true, false);
+  eq('row carries tab position, last saved file id and path, and how many', (({ tabIndex, fileId, savedAs, savedCount }) =>
+    ({ tabIndex, fileId, savedAs, savedCount }))(lastRow(env.broadcasts)), { tabIndex: 2, fileId: 3, savedAs: 'PIC/img2.jpg', savedCount: 3 });
+  eq('Skip downloaded on: name clashes on disk get a numbered copy', env.conflicts, ['uniquify', 'uniquify', 'uniquify']);
+  env = loadBackground();
+  await env.s.downloadTabImages(ROWTAB, { title: 'x', images: [...imgs(2), { ...imgs(1)[0], imageUrl: `${imgs(1)[0].imageUrl}?again` }] },
+    PATHS, env.s.createThrottle(0), false, false);
+  eq('Skip downloaded off: files on disk are overwritten, but a second file of this run with the same name is kept',
+    env.conflicts, ['overwrite', 'overwrite', 'uniquify']);
+  env = loadBackground({ history: ['/d/PIC/img0.jpg'] });
+  await env.s.downloadTabImages(ROWTAB, { title: 'x', images: imgs(1) }, PATHS, env.s.createThrottle(0), true, false);
+  eq('an already-downloaded file is still shown on its row', [lastRow(env.broadcasts).status, lastRow(env.broadcasts).savedAs],
+    ['skipped', 'PIC/img0.jpg']);
+  env = loadBackground({ interrupts: { [`${imgs(1)[0].imageUrl}`]: ['NETWORK_FAILED'] } });
+  await env.s.downloadTabImages(ROWTAB, { title: 'x', images: imgs(1) }, PATHS, env.s.createThrottle(0), false, false,
+    { awaitCompletion: true, minDelaySeconds: 0 });
+  eq('a retried (interrupted) file overwrites again, it is not numbered', env.conflicts, ['overwrite', 'overwrite']);
+
+  env = loadBackground();
+  eq('show-file reveals the download', [await env.ask({ command: 'show-file', fileId: 5 }), env.shown], [{ ok: true }, [5]]);
+  eq('show-file refuses a bad id or a content-script sender', [await env.ask({ command: 'show-file', fileId: 'x' }),
+    await env.ask({ command: 'show-file', fileId: 5 }, { id: EXT_ID, tab: { id: 1, url: 'https://www.deviantart.com/' } }), env.shown],
+    [{ ok: false }, { error: 'Command not allowed from this sender' }, [5]]);
+  const pageUrl = 'https://www.deviantart.com/a/art/B-1';
+  env = loadBackground({ liveTabs: { 7: { id: 7, windowId: 3, url: pageUrl } } });
+  eq('open-link: the tab still on that page comes to the front', [await env.ask({ command: 'open-link', tabId: 7, url: pageUrl }), env.tabCalls],
+    [{ ok: true }, [['update', 7, { active: true }], ['window', 3, { focused: true }]]]);
+  env = loadBackground({ liveTabs: { 7: { id: 7, windowId: 3, url: 'https://www.deviantart.com/other' } } });
+  eq('open-link: tab moved on or closed -> the page opens in a new tab', [await env.ask({ command: 'open-link', tabId: 7, url: pageUrl }),
+    await env.ask({ command: 'open-link', tabId: 8, url: pageUrl }), env.tabCalls],
+    [{ ok: true }, { ok: true }, [['create', { url: pageUrl, active: true }], ['create', { url: pageUrl, active: true }]]]);
+  env = loadBackground();
+  eq('open-link refuses non-gallery and non-https pages', [
+    await env.ask({ command: 'open-link', tabId: 1, url: 'javascript:alert(1)' }),
+    await env.ask({ command: 'open-link', tabId: 1, url: 'https://evil.example/' }),
+    await env.ask({ command: 'open-link', tabId: 1, url: 'http://www.deviantart.com/a' }), env.tabCalls],
+    [{ ok: false }, { ok: false }, { ok: false }, []]);
+
+  section('background: max date applies to galleries only');
+  env = loadBackground({ tabReply: { status: 'found-images', isMainImageView: true, title: 'Old artwork', pageDate: '2020-01-01',
+    images: imgs(1) } });
+  await env.s.downloadImagesSequentially([{ id: 4, index: 0, url: 'https://www.deviantart.com/a/art/Old-1', title: 'Old' }],
+    '', { 'deviantart.com': PATHS }, 0, 'deviantart.com', '2026-01-01', false, false, false, true, 5, {});
+  eq('a single artwork older than the max date is still downloaded', [lastRow(env.broadcasts).status, env.started], ['downloaded', ['PIC/img0.jpg']]);
 
   section('background: toolbar icon - side panel primary, popup fallback');
   env = loadBackground({ sidePanel: 'ok' });
