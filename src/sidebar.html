@@ -444,12 +444,25 @@
       opacity: 0.85;
     }
 
+    /* File name (or reason) line; the folder button follows the text. */
     .log-filename {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
       font-size: 12px;
       color: var(--text-secondary);
+    }
+
+    .log-filename-text {
+      min-width: 0;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .log-filename .reveal-btn {
+      flex-shrink: 0;
     }
 
     /* Gallery runs only: start time and projected finish. */
@@ -470,19 +483,24 @@
       flex-shrink: 0;
     }
 
-    /* Status, with the folder button below it on saved rows. */
-    .log-side {
-      display: flex;
-      flex-direction: column;
-      align-items: flex-end;
-      gap: 4px;
-      flex-shrink: 0;
-    }
-
+    /* Just the folder icon: no frame, coloured like secondary text, brighter on hover. */
     .reveal-btn {
-      padding: 3px 6px;
-      height: auto;
-      line-height: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 2px;            /* small hit area around the 14px icon */
+      border: none;
+      border-radius: 4px;
+      background: none;
+      box-shadow: none;
+      color: var(--text-secondary);
+      line-height: 0;          /* no extra line box under the SVG */
+      cursor: pointer;
+    }
+    .reveal-btn:hover,
+    .reveal-btn:focus-visible {
+      color: var(--primary-1); /* gold, like the theme toggle's hover */
+      outline: none;
     }
 
     /* A row's title links back to its page; it looks unchanged until hovered. */

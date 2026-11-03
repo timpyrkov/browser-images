@@ -526,7 +526,25 @@ function renderLog() {
     const savedLine = entry.savedAs && !entry.startedAt
       ? (entry.savedCount > 1 ? t(lang, 'savedToMore', entry.savedAs, entry.savedCount - 1) : t(lang, 'savedTo', entry.savedAs))
       : '';
-    filename.textContent = savedLine || entry.filename || why;
+    // The text truncates with an ellipsis; the folder button right after it
+    // stays visible.
+    const filenameText = document.createElement('span');
+    filenameText.className = 'log-filename-text';
+    filenameText.textContent = savedLine || entry.filename || why;
+    filename.appendChild(filenameText);
+    // Saved rows: a folder button at the end of the file name reveals the
+    // file in Finder / Explorer.
+    if (entry.fileId) {
+      const reveal = document.createElement('button');
+      reveal.className = 'reveal-btn';
+      reveal.title = t(lang, 'showFileTitle', entry.savedAs || '');
+      reveal.appendChild(folderIcon());
+      reveal.addEventListener('click', (event) => {
+        event.stopPropagation();
+        brw.runtime.sendMessage({ command: 'show-file', fileId: entry.fileId }).catch(() => {});
+      });
+      filename.appendChild(reveal);
+    }
     if (savedLine && entry.filename) row.title = entry.filename;
     if (why) row.title = why;
     // A partial row stays short ("Partial (5/8)"); the explanation is a tooltip.
@@ -547,25 +565,9 @@ function renderLog() {
     status.className = `log-status status-${entry.status}`;
     status.textContent = formatStatus(entry);
 
-    const side = document.createElement('div');
-    side.className = 'log-side';
-    side.appendChild(status);
-    // Saved rows: a folder button reveals the file in Finder / Explorer.
-    if (entry.fileId) {
-      const reveal = document.createElement('button');
-      reveal.className = 'btn btn-grey icon-btn reveal-btn';
-      reveal.title = t(lang, 'showFileTitle', entry.savedAs);
-      reveal.appendChild(folderIcon());
-      reveal.addEventListener('click', (event) => {
-        event.stopPropagation();
-        brw.runtime.sendMessage({ command: 'show-file', fileId: entry.fileId }).catch(() => {});
-      });
-      side.appendChild(reveal);
-    }
-
     row.appendChild(thumb);
     row.appendChild(info);
-    row.appendChild(side);
+    row.appendChild(status);
     list.appendChild(row);
   });
 }
